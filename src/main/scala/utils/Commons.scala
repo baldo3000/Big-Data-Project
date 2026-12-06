@@ -1,7 +1,7 @@
 package utils
 
-import org.apache.spark.SparkContext
 import org.apache.hadoop.fs.Path
+import org.apache.spark.SparkContext
 import software.amazon.awssdk.auth.credentials.{AwsSessionCredentials, ProfileCredentialsProvider}
 import software.amazon.awssdk.profiles.ProfileFile
 
@@ -10,7 +10,7 @@ import java.nio.file.Paths
 object Commons {
 
   def initializeSparkContext(deploymentMode: String, sc: SparkContext): Unit = {
-    if(deploymentMode == "remote" || deploymentMode == "sharedRemote"){
+    if (deploymentMode == "remote" || deploymentMode == "sharedRemote") {
       val stream = Option(getClass.getResourceAsStream(Config.credentialsPath)).getOrElse {
         throw new IllegalStateException(
           s"AWS credentials resource not found: ${Config.credentialsPath}. " +
@@ -44,20 +44,18 @@ object Commons {
   }
 
   def getDatasetPath(deploymentMode: String, localPath: String, remotePath: String): String = {
-    if(deploymentMode == "local"){
+    if (deploymentMode == "local") {
       val absolutePath = Paths.get(localPath.stripPrefix("/")).toAbsolutePath.normalize()
-      return new Path(absolutePath.toUri).toString
+      new Path(absolutePath.toUri).toString
     }
-    else if(deploymentMode == "sharedRemote"){
-      return "s3a://" + Config.s3sharedBucketName + "/" + remotePath
+    else if (deploymentMode == "sharedRemote") {
+      "s3a://" + Config.s3sharedBucketName + "/" + remotePath
     }
-    else{
-      return "s3a://" + Config.s3bucketName + "/" + remotePath
+    else {
+      "s3a://" + Config.s3bucketName + "/" + remotePath
     }
   }
 
-  def getDatasetPath(deploymentMode: String, path: String): String = {
-    return getDatasetPath(deploymentMode, path, path)
-  }
+  def getDatasetPath(deploymentMode: String, path: String): String = getDatasetPath(deploymentMode, path, path)
 
 }

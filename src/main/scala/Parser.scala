@@ -3,7 +3,7 @@ import scala.util.Try
 case class Flight(
                    year: Int,
                    month: String,
-                   dayofMonth: String,
+                   dayOfMonth: String,
                    dayOfWeek: String,
                    depTime: String,
                    crsDepTime: String,
@@ -57,7 +57,7 @@ object FlightPlaneParser extends Serializable {
           Flight(
             year = fields(YEAR_INDEX).toInt,
             month = fields(1),
-            dayofMonth = fields(2),
+            dayOfMonth = fields(2),
             dayOfWeek = fields(3),
             depTime = fields(4),
             crsDepTime = fields(5),
