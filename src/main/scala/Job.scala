@@ -14,11 +14,7 @@ object Job {
 
   def main(args: Array[String]): Unit = {
     // Create a SparkConf object; the configuration settings you put here will override those given in the spark-submit
-    val sparkConf = new SparkConf()
-      .setAppName("BigData project Job")
-    //      .set("spark.executor.memory", "4g")
-    //      .set("spark.executor.cores", "4")
-    //      .set("spark.executor.instances", "2")
+    val sparkConf = new SparkConf().setAppName("BigData project Job")
     val spark = SparkSession.builder().config(sparkConf).getOrCreate()
 
     val sqlContext = spark.sqlContext // needed to save as CSV
@@ -77,18 +73,17 @@ object Job {
         }
 
       // Average the model-level speed for each year.
-      // (year, avgAvgSpeed)
+      // (year, avgAvgSpeed, flightCount)
       val result = rddFlightsExtended.
         map { case (_, (year, _, _, model)) => (model, year) }.
         join(rddModelSpeed).
         map { case (_, (year, avgSpeed)) => (year, (avgSpeed, 1)) }.
         reduceByKey({ (a, b) => (a._1 + b._1, a._2 + b._2) }).
-        mapValues { case (speedSum, flights) => speedSum / flights }
+        map { case (year, (speedSum, flights)) => (year, speedSum / flights, flights) }
 
-      // (year, avgAvgSpeed)
       result.
         coalesce(1).
-        toDF("year", "avgAvgSpeed").
+        toDF("year", "avgAvgSpeed", "flightCount").
         write.format("csv").mode(SaveMode.Overwrite).option("header", "true").
         save(Commons.getDatasetPath(writeMode, path_output_avgAvgSpeed_unoptimized))
     }
@@ -115,18 +110,17 @@ object Job {
       val modelSpeed = spark.sparkContext.broadcast(rddModelSpeed.collectAsMap())
 
       // Average the model-level speed for each year.
-      // (year, avgAvgSpeed)
+      // (year, avgAvgSpeed, flightCount)
       val result = rddFlightsExtended.
         map { case (_, (year, _, _, model)) =>
           (year, (modelSpeed.value(model), 1L))
         }.
         reduceByKey({ (a, b) => (a._1 + b._1, a._2 + b._2) }).
-        mapValues { case (speedSum, flights) => speedSum / flights }
+        map { case (year, (speedSum, flights)) => (year, speedSum / flights, flights) }
 
-      // (year, avgAvgSpeed)
       result.
         coalesce(1).
-        toDF("year", "avgAvgSpeed").
+        toDF("year", "avgAvgSpeed", "flightCount").
         write.format("csv").mode(SaveMode.Overwrite).option("header", "true").
         save(Commons.getDatasetPath(writeMode, path_output_avgAvgSpeed_optimized + "2"))
     }
@@ -160,7 +154,7 @@ object Job {
         }
 
       // Average model-level speeds for each year, weighted by flight count.
-      // (year, avgAvgSpeed)
+      // (year, avgAvgSpeed, flightCount)
       val result = rddModelYear.
         map { case ((model, year), (flights, _, _)) => (model, (year, flights)) }.
         join(rddModelSpeed).
@@ -168,12 +162,11 @@ object Job {
           (year, (avgSpeed * flights, flights))
         }.
         reduceByKey({ (a, b) => (a._1 + b._1, a._2 + b._2) }).
-        mapValues { case (speedSum, flights) => speedSum / flights }
+        map { case (year, (speedSum, flights)) => (year, speedSum / flights, flights) }
 
-      // (year, avgAvgSpeed)
       result.
         coalesce(1).
-        toDF("year", "avgAvgSpeed").
+        toDF("year", "avgAvgSpeed", "flightCount").
         write.format("csv").mode(SaveMode.Overwrite).option("header", "true").
         save(Commons.getDatasetPath(writeMode, path_output_avgAvgSpeed_optimized + "3"))
     }
@@ -199,18 +192,17 @@ object Job {
         }
 
       // Average the model-level speed for each year.
-      // (year, avgAvgSpeed)
+      // (year, avgAvgSpeed, flightCount)
       val result = rddFlightsExtended.
         map { case (_, (year, _, _, model)) => (model, year) }.
         join(rddModelSpeed).
         map { case (_, (year, avgSpeed)) => (year, (avgSpeed, 1L)) }.
         reduceByKey({ (a, b) => (a._1 + b._1, a._2 + b._2) }).
-        mapValues { case (speedSum, flights) => speedSum / flights }
+        map { case (year, (speedSum, flights)) => (year, speedSum / flights, flights) }
 
-      // (year, avgAvgSpeed)
       result.
         coalesce(1).
-        toDF("year", "avgAvgSpeed").
+        toDF("year", "avgAvgSpeed", "flightCount").
         write.format("csv").mode(SaveMode.Overwrite).option("header", "true").
         save(Commons.getDatasetPath(writeMode, path_output_avgAvgSpeed_optimized + "4"))
     }
@@ -233,15 +225,15 @@ object Job {
           mapValues { case (airTime, distance) => distance * 1.60934 / airTime * 60 }.
           collectAsMap())
 
+      // (year, avgAvgSpeed, flightCount)
       val result = rddModelYear.
         map { case ((model, year), (flights, _, _)) => (year, (modelSpeed.value(model) * flights, flights)) }.
         reduceByKey({ (a, b) => (a._1 + b._1, a._2 + b._2) }).
-        mapValues { case (speedSum, flights) => speedSum / flights }
+        map { case (year, (speedSum, flights)) => (year, speedSum / flights, flights) }
 
-      // (year, avgAvgSpeed)
       result.
         coalesce(1).
-        toDF("year", "avgAvgSpeed").
+        toDF("year", "avgAvgSpeed", "flightCount").
         write.format("csv").mode(SaveMode.Overwrite).option("header", "true").
         save(Commons.getDatasetPath(writeMode, path_output_avgAvgSpeed_optimized + "5"))
     }
