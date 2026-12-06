@@ -3,6 +3,8 @@ import org.apache.spark.sql.{SaveMode, SparkSession}
 import org.apache.spark.storage.StorageLevel
 import utils.Commons
 
+import scala.util.Try
+
 object Job {
   val path_to_datasets = "/datasets/"
 
@@ -13,13 +15,6 @@ object Job {
   private val path_output_avgAvgSpeed_optimized = "/output/avgAvgSpeed_optimized/"
 
   def main(args: Array[String]): Unit = {
-    // Create a SparkConf object; the configuration settings you put here will override those given in the spark-submit
-    val sparkConf = new SparkConf().setAppName("BigData project Job")
-    val spark = SparkSession.builder().config(sparkConf).getOrCreate()
-
-    val sqlContext = spark.sqlContext // needed to save as CSV
-    import sqlContext.implicits._
-
     if (args.length < 2) {
       println("The first parameter should indicate the deployment mode (\"local\", \"remote\", or \"sharedRemote\")")
       println("The second parameter should indicate the job: "
@@ -27,17 +22,40 @@ object Job {
         + "2 for broadcast joins only, "
         + "3 for pre-aggregation only, "
         + "4 for caching only, "
-        + "5 for all optimizations")
+        + "5 for all optimizations, "
+        + "6 for all optimizations with a specified shuffle partition count")
       return
     }
 
     val deploymentMode = args(0)
+    val job = args(1)
+    val numPartitions = if (job == "6") {
+      if (args.length < 3) {
+        println("Job 6 requires a positive integer as the third parameter (shuffle partition count)")
+        return
+      }
+      Try(args(2).toInt).toOption.filter(_ > 0) match {
+        case Some(partitions) => partitions
+        case None =>
+          println("Job 6 requires a positive integer as the third parameter (shuffle partition count)")
+          return
+      }
+    } else {
+      0
+    }
+
+    // Create a SparkConf object; the configuration settings you put here will override those given in the spark-submit
+    val sparkConf = new SparkConf().setAppName("BigData project Job")
+    val spark = SparkSession.builder().config(sparkConf).getOrCreate()
+
+    val sqlContext = spark.sqlContext // needed to save as CSV
+    import sqlContext.implicits._
+
     Commons.initializeSparkContext(deploymentMode, spark.sparkContext)
     var writeMode = deploymentMode
     if (deploymentMode == "sharedRemote") {
       writeMode = "remote"
     }
-    val job = args(1)
 
     // Initialize input
 
@@ -63,9 +81,9 @@ object Job {
       // (model, avgSpeed)
       val rddModelSpeed = rddFlightsExtended.
         map { case (_, (_, airTime, distance, model)) =>
-          (model, (airTime, distance))
+          (model, (airTime.toLong, distance.toLong))
         }.
-        reduceByKey { (left: (Int, Int), right: (Int, Int)) =>
+        reduceByKey { (left: (Long, Long), right: (Long, Long)) =>
           (left._1 + right._1, left._2 + right._2)
         }.
         mapValues { case (airTime, distance) =>
@@ -77,7 +95,7 @@ object Job {
       val result = rddFlightsExtended.
         map { case (_, (year, _, _, model)) => (model, year) }.
         join(rddModelSpeed).
-        map { case (_, (year, avgSpeed)) => (year, (avgSpeed, 1)) }.
+        map { case (_, (year, avgSpeed)) => (year, (avgSpeed, 1L)) }.
         reduceByKey({ (a, b) => (a._1 + b._1, a._2 + b._2) }).
         map { case (year, (speedSum, flights)) => (year, speedSum / flights, flights) }
 
@@ -99,9 +117,9 @@ object Job {
       // (model, avgSpeed)
       val rddModelSpeed = rddFlightsExtended.
         map { case (_, (_, airTime, distance, model)) =>
-          (model, (airTime, distance))
+          (model, (airTime.toLong, distance.toLong))
         }.
-        reduceByKey { (left: (Int, Int), right: (Int, Int)) =>
+        reduceByKey { (left: (Long, Long), right: (Long, Long)) =>
           (left._1 + right._1, left._2 + right._2)
         }.
         mapValues { case (airTime, distance) =>
@@ -182,9 +200,9 @@ object Job {
       // (model, avgSpeed)
       val rddModelSpeed = rddFlightsExtended.
         map { case (_, (_, airTime, distance, model)) =>
-          (model, (airTime, distance))
+          (model, (airTime.toLong, distance.toLong))
         }.
-        reduceByKey { (left: (Int, Int), right: (Int, Int)) =>
+        reduceByKey { (left: (Long, Long), right: (Long, Long)) =>
           (left._1 + right._1, left._2 + right._2)
         }.
         mapValues { case (airTime, distance) =>
@@ -236,6 +254,37 @@ object Job {
         toDF("year", "avgAvgSpeed", "flightCount").
         write.format("csv").mode(SaveMode.Overwrite).option("header", "true").
         save(Commons.getDatasetPath(writeMode, path_output_avgAvgSpeed_optimized + "5"))
+    }
+    else if (job == "6") { // All optimizations with configurable shuffle partition count
+      val planes = spark.sparkContext.broadcast(rddPlanes.collectAsMap())
+
+      // ((model, year), (flights, airTimeSum, distanceSum)) -- at most models × years rows
+      val rddModelYear = rddFlights.
+        flatMap { case (tailNum, (year, airTime, distance)) =>
+          planes.value.get(tailNum).map(model => ((model, year), (1L, airTime.toLong, distance.toLong)))
+        }.
+        reduceByKey({ (a, b) => (a._1 + b._1, a._2 + b._2, a._3 + b._3) }, numPartitions).
+        cache()
+
+      // model -> avg speed: tiny, so collect and broadcast it
+      val modelSpeed = spark.sparkContext.broadcast(
+        rddModelYear.
+          map { case ((model, _), (_, airTime, distance)) => (model, (airTime, distance)) }.
+          reduceByKey({ (a, b) => (a._1 + b._1, a._2 + b._2) }, numPartitions).
+          mapValues { case (airTime, distance) => distance * 1.60934 / airTime * 60 }.
+          collectAsMap())
+
+      // (year, avgAvgSpeed, flightCount)
+      val result = rddModelYear.
+        map { case ((model, year), (flights, _, _)) => (year, (modelSpeed.value(model) * flights, flights)) }.
+        reduceByKey({ (a, b) => (a._1 + b._1, a._2 + b._2) }, numPartitions).
+        map { case (year, (speedSum, flights)) => (year, speedSum / flights, flights) }
+
+      result.
+        coalesce(1).
+        toDF("year", "avgAvgSpeed", "flightCount").
+        write.format("csv").mode(SaveMode.Overwrite).option("header", "true").
+        save(Commons.getDatasetPath(writeMode, path_output_avgAvgSpeed_optimized + "6"))
     }
     else {
       println("Wrong job number")
